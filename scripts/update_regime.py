@@ -35,6 +35,9 @@ def load(csv=None):
         d.columns = ['open', 'high', 'low', 'close', 'adj_close']
         d.index = pd.to_datetime(d.index)
         if d.index.tz is not None: d.index = d.index.tz_localize(None)
+        now = pd.Timestamp.now(tz='America/New_York')
+        if len(d) and d.index[-1].date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 30:
+            d = d.iloc[:-1]                                         # 盘中运行时去掉尚未收盘的当天
     d = d.dropna().sort_index()
     return d[~d.index.duplicated(keep='last')]
 
