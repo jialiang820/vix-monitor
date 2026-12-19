@@ -107,6 +107,16 @@ footer p{margin:0 0 6px}
     <p class="clegend" id="credit-legend"></p>
   </section>
 
+  <section aria-labelledby="h-pairs">
+    <h2 id="h-pairs">防御股相对科技股</h2>
+    <p class="hint">每条线是一只防御类 ETF 或股票与 QQQ 过去 30 个交易日的收益差(对数口径),再做 10 日指数平滑:VTV(价值股)、CGDV(股息价值)、XLP(必需消费)、KO(可口可乐)。线在 0 以上表示防御股跑赢科技股。几条线一起在 0 以上、同时 QQQ 在跌,说明这轮下跌由科技领跌;QQQ 在跌而线都在 0 以下,说明防御股跌得更多,属于普跌。回测显示单独用它择时没有稳定价值,只在科技领跌的熊市(2000 到 2003 年、2022 年)有效,所以这里只作观察。</p>
+    <p class="status" id="pairs-status">正在读取数据……</p>
+    <p class="clegend" id="pairs-qlegend"></p>
+    <div class="cbox" style="height:220px"><canvas id="pairs-qqq" role="img" aria-label="QQQ 复权收盘价,至少三条比价线在 0 上方的区间以底色标出">QQQ 价格走势与防御占优区间。</canvas></div>
+    <p class="clegend" id="pairs-legend"></p>
+    <div class="cbox" style="height:240px"><canvas id="pairs-chart" role="img" aria-label="VTV、CGDV、XLP、KO 相对 QQQ 的 30 日收益差,10 日平滑">四条防御比价线的走势。</canvas></div>
+  </section>
+
   <section aria-labelledby="h-recent">
     <h2 id="h-recent">最近 20 个交易日</h2>
     <div class="table-wrap"><table id="recent"></table></div>
@@ -256,12 +266,12 @@ const $ = id => document.getElementById(id);
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const load = f => fetch('data/' + f, {cache: 'no-store'}).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
 const cnd = (s, ref) => { const [y, m, d] = s.split('-'); return (ref && ref.slice(0, 4) !== y ? `${y} 年 ` : '') + `${+m} 月 ${+d} 日`; };
-$('foot-more').textContent = '市场状态信号由 Yahoo Finance 的 SPY 日线计算。高收益债利差来自 ICE Data Indices, LLC,经圣路易斯联储 FRED 获取。';
-if (typeof Chart === 'undefined') { ['regime-status', 'credit-status'].forEach(id => { $(id).textContent = '图表库没有加载成功,请检查网络后刷新。'; }); return; }
+$('foot-more').textContent = '市场状态信号由 Yahoo Finance 的 SPY 日线计算;防御比价线由 Yahoo Finance 的 VTV、CGDV、XLP、KO、QQQ 复权收盘价计算。高收益债利差来自 ICE Data Indices, LLC,经圣路易斯联储 FRED 获取。';
+if (typeof Chart === 'undefined') { ['regime-status', 'credit-status', 'pairs-status'].forEach(id => { $(id).textContent = '图表库没有加载成功,请检查网络后刷新。'; }); return; }
 Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
 const T = {grid: cssv('--grid'), tick: cssv('--muted')}, DARK = matchMedia('(prefers-color-scheme: dark)').matches;
 const COL = {price: DARK ? '#5A9AE6' : '#2a78d6', prob: DARK ? '#8F80EE' : '#6250d6'};
-const xAxis = n => ({ticks: {color: T.tick, font: {size: 11}, maxRotation: 0, autoSkip: true, maxTicksLimit: n}, grid: {display: false}});
+const xAxis = n => ({ticks: {color: T.tick, font: {size: 11}, maxRotation: 0, autoSkip: true, maxTicksLimit: innerWidth < 600 ? Math.min(n, 6) : n}, grid: {display: false}});
 const yAxis = extra => Object.assign({ticks: {color: T.tick, font: {size: 11}}, grid: {color: T.grid}}, extra || {});
 const base = {responsive: true, maintainAspectRatio: false, animation: false, interaction: {mode: 'index', intersect: false}};
 
@@ -322,6 +332,46 @@ function credit(C) {
   $('credit-status').innerHTML = `截至 ${cnd(L.date)}:HY 整体 ${L.level.HY.toFixed(2)}%(${pc('HY')}),BB ${L.level.BB.toFixed(2)}%,CCC ${L.level.CCC.toFixed(2)}%;<b>CCC 减 BB ${L.level.CCB.toFixed(2)} 个百分点</b>(${pc('CCB')})。近 5 个交易日 HY ${bp(L.chg5_bp.HY)}、CCC 减 BB ${bp(L.chg5_bp.CCB)};HY 比 63 个交易日内的低点高 ${L.above_low63_bp.HY}bp。`;
 }
 
+// ---------- 防御股相对科技股 ----------
+function pairs(Q) {
+  const sg = v => (v > 0 ? '+' : v < 0 ? '−' : '±') + Math.abs(v).toFixed(1) + '%';
+  const K = [['VTV', 'VTV 价值股', DARK ? '#5A9AE6' : '#2a78d6'], ['CGDV', 'CGDV 股息价值', DARK ? '#5BB89A' : '#3a9e78'],
+             ['XLP', 'XLP 必需消费', DARK ? '#F0915F' : '#e8743b'], ['KO', 'KO 可口可乐', DARK ? '#D77FA3' : '#b5527a']].filter(([k]) => Q.S[k]);
+  const lab = Q.d.map(s => s.slice(2, 7)), n = Q.d.length;
+  const cnt = Array.from({length: n}, (_, i) => K.filter(([k]) => Q.S[k][i] != null && Q.S[k][i] > 0).length);
+  const on = cnt.map(c => c >= 3 ? '1' : '0').join('');
+  const shade = {id: 'pshade', beforeDatasetsDraw(ch) {
+    const x = ch.scales.x, a = ch.chartArea, g = ch.ctx, w = (x.getPixelForValue(1) - x.getPixelForValue(0)) / 2;
+    g.save(); g.fillStyle = 'rgba(235,104,52,0.18)';
+    for (const [s, e] of runs(on)) { const l = Math.max(a.left, x.getPixelForValue(s) - w), r = Math.min(a.right, x.getPixelForValue(e) + w); g.fillRect(l, a.top, r - l, a.bottom - a.top); }
+    g.restore(); }};
+  new Chart($('pairs-qqq'), {type: 'line', data: {labels: lab, datasets: [{data: Q.q, borderColor: COL.price, borderWidth: 1.6, pointRadius: 0, tension: 0}]},
+    options: {...base, plugins: {legend: {display: false}, tooltip: {callbacks: {title: it => Q.d[it[0].dataIndex],
+      label: it => `QQQ ${Q.q[it.dataIndex].toFixed(2)},距一年高点 ${sg(Q.dd[it.dataIndex])},${cnt[it.dataIndex]} 条线在 0 上方`}}},
+      scales: {x: xAxis(12), y: yAxis()}}, plugins: [shade]});
+  $('pairs-qlegend').innerHTML = `<span><span class="sw sw-line" style="background:${COL.price}"></span>QQQ 复权收盘</span><span><span class="sw sw-box"></span>至少 3 条比价线在 0 上方</span>`;
+  const zero = c => c.tick.value === 0 ? T.tick : T.grid;
+  new Chart($('pairs-chart'), {type: 'line',
+    data: {labels: lab, datasets: K.map(([k, l, c]) => ({label: l, data: Q.S[k], borderColor: c, backgroundColor: c, borderWidth: k === 'VTV' ? 2 : 1.4, pointRadius: 0, pointHoverRadius: 3, tension: 0, spanGaps: true}))},
+    options: {...base, plugins: {legend: {display: false}, tooltip: {callbacks: {title: it => Q.d[it[0].dataIndex], label: it => `${it.dataset.label} ${it.parsed.y > 0 ? '+' : ''}${it.parsed.y.toFixed(2)}%`}}},
+      scales: {x: xAxis(12), y: yAxis({grid: {color: zero}, title: {display: true, text: '跑赢 QQQ 的幅度,%', color: T.tick, font: {size: 11}}})}}});
+  $('pairs-legend').innerHTML = K.map(([, l, c]) => `<span><span class="sw sw-line" style="background:${c}"></span>${l}</span>`).join('') + `<span class="note">30 日收益差,10 日平滑</span>`;
+  const L = Q.latest, P = L.pairs, ks = K.map(([k]) => k).filter(k => P[k]);
+  const dn = L.dd <= -5, up = L.n_def >= Math.ceil(L.n * 0.75), none = L.n_def <= Math.floor(L.n * 0.25);
+  const ddt = `QQQ 距一年高点 ${sg(L.dd)}`;
+  const head = dn ? (up ? `<b>这轮下跌由科技领跌</b>。${ddt},${L.n} 条比价线中 ${L.n_def} 条在 0 上方,防御股跑赢 QQQ。`
+                       : none ? `<b>这轮下跌不是科技领跌</b>。${ddt},但防御股跌得更多,属于普跌。`
+                       : `<b>信号分化</b>。${ddt},${L.n} 条比价线中 ${L.n_def} 条在 0 上方。`)
+                  : (up ? `<b>防御股在跑赢科技股</b>。${ddt},跌幅不大,${L.n_def} 条比价线在 0 上方,可能是风格轮动,也可能是下跌前兆。`
+                       : none ? `<b>科技股占优</b>。没有资金转向防御的迹象,${ddt}。`
+                       : `<b>方向不一致</b>。${L.n} 条比价线中 ${L.n_def} 条在 0 上方,${ddt}。`);
+  const each = ks.map(k => `${k} ${sg(P[k].s)}(自 ${cnd(P[k].since, L.date)}起在 0 ${P[k].def ? '上' : '下'}方)`).join(',');
+  const turning = ks.filter(k => P[k].def && P[k].rel30 < 0).length, turningUp = ks.filter(k => !P[k].def && P[k].rel30 > 0).length;
+  const tail = turning >= 2 ? `未平滑的 30 日收益差已有 ${turning} 条转负,即过去 30 个交易日 QQQ 反而跑赢这些防御股,平滑线可能几天内回到 0 线以下。`
+             : turningUp >= 2 ? `未平滑的 30 日收益差已有 ${turningUp} 条转正,即过去 30 个交易日防御股已跑赢 QQQ,平滑线可能几天内升到 0 线以上。` : '';
+  $('pairs-status').innerHTML = `截至 ${cnd(L.date)}:${head}${each}。${tail}`;
+}
+load('pairs.json').then(pairs).catch(e => { $('pairs-status').textContent = `没有读到 data/pairs.json(${e.message})。运行 python3 scripts/update_pairs.py 生成后刷新本页。`; });
 load('regime.json').then(regime).catch(e => { $('regime-status').textContent = `没有读到 data/regime.json(${e.message})。运行 python3 scripts/update_regime.py 生成后刷新本页。`; });
 load('credit.json').then(credit).catch(e => { $('credit-status').textContent = `没有读到 data/credit.json(${e.message})。运行 python3 scripts/update_credit.py 生成后刷新本页。`; });
 })();

@@ -25,6 +25,9 @@ jobs:
       - name: 更新高收益债利差
         run: python scripts/update_credit.py
         continue-on-error: true
+      - name: 更新防御比价线
+        run: python scripts/update_pairs.py
+        continue-on-error: true
       - name: 提交数据
         run: |
           git config user.name "github-actions[bot]"

@@ -8,12 +8,15 @@
   写入 `docs/data/regime.json`。两个模型每 252 个交易日重新拟合一次,单次运行约 15 秒。
 - `scripts/update_credit.py`:从 FRED 下载 ICE BofA 高收益债整体、BB、CCC 及以下的期权调整利差(只有最近 3 年),
   写入 `docs/data/credit.json`。FRED 通常在次日上午更新前一天的数据,所以利差会比 VIX 晚一天。
+- `scripts/update_pairs.py`:用 VTV、CGDV、XLP、KO、QQQ 的复权日线计算四条防御比价线(防御股与 QQQ 的 30 日收益差,10 日平滑),
+  写入 `docs/data/pairs.json`,用来观察下跌是不是科技领跌。回测显示单独择时没有稳定价值,只作观察。
 
-这两步失败时不影响 VIX 数据的更新。
+这三步失败时不影响 VIX 数据的更新。
 
 本地预览:
     python3 -m pip install -r requirements.txt
     python3 scripts/update_vix.py
     python3 scripts/update_regime.py
     python3 scripts/update_credit.py
+    python3 scripts/update_pairs.py
     cd docs && python3 -m http.server 8000     # 浏览器打开 http://localhost:8000
