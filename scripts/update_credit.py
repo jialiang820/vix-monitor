@@ -2,7 +2,7 @@
 """更新高收益债利差:从 FRED 下载 ICE BofA 美国高收益债整体、BB、CCC 及以下的期权调整利差(OAS),
 计算 CCC 减 BB,写入 docs/data/credit.json。FRED 上这几条序列只保留最近 3 年。
 本地测试可用 --csv 读取含 HY、BB、CCC 列的日度文件。"""
-import argparse, io, json, sys, time, datetime as dt, urllib.request
+import argparse, io, json, os, sys, time, datetime as dt, urllib.request
 from pathlib import Path
 import pandas as pd
 
@@ -10,18 +10,29 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'docs' / 'data' / 'credit.json'
 SERIES = {'HY': 'BAMLH0A0HYM2', 'BB': 'BAMLH0A1HYBB', 'CCC': 'BAMLH0A3HYC'}
 URL = 'https://fred.stlouisfed.org/graph/fredgraph.csv?id={}'
+API = 'https://api.stlouisfed.org/fred/series/observations?series_id={}&api_key={}&file_type=json'
+KEY = os.environ.get('FRED_API_KEY', '')
 
 
 def fred(sid, tries=3):
+    """有 FRED_API_KEY 时走 FRED 官方接口;网页下载地址 fredgraph.csv 从 GitHub Actions 访问会卡到超时。"""
     for k in range(tries):
         try:
-            req = urllib.request.Request(URL.format(sid), headers={'User-Agent': 'Mozilla/5.0 (vix-monitor)'})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                d = pd.read_csv(io.StringIO(r.read().decode('utf-8')))
-            d.columns = ['date', 'v']
-            return pd.Series(pd.to_numeric(d['v'], errors='coerce').values, index=pd.to_datetime(d['date'])).dropna()
+            if KEY:
+                with urllib.request.urlopen(API.format(sid, KEY), timeout=30) as r:
+                    obs = json.load(r)['observations']
+                s = pd.Series(pd.to_numeric([o['value'] for o in obs], errors='coerce'), index=pd.to_datetime([o['date'] for o in obs]))
+            else:
+                req = urllib.request.Request(URL.format(sid), headers={'User-Agent': 'Mozilla/5.0 (vix-monitor)'})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    d = pd.read_csv(io.StringIO(r.read().decode('utf-8')))
+                s = pd.Series(pd.to_numeric(d.iloc[:, 1], errors='coerce').values, index=pd.to_datetime(d.iloc[:, 0]))
+            s = s.dropna()
+            return s
         except Exception as e:
-            print(f'[警告] {sid} 第 {k + 1} 次下载失败:{e}', file=sys.stderr); time.sleep(5)
+            msg = str(e).replace(KEY, '***') if KEY else str(e)
+            print(f'[警告] {sid} 第 {k + 1} 次下载失败({"接口" if KEY else "网页"}):{msg}', file=sys.stderr)
+            time.sleep(5)
     sys.exit(f'[错误] {sid} 下载失败')
 
 
