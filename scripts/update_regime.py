@@ -29,17 +29,37 @@ def load(csv=None):
         d = pd.read_csv(csv, index_col=0, parse_dates=True)[['open', 'high', 'low', 'close', 'adj_close']]
     else:
         import yfinance as yf
-        d = yf.download('SPY', start='1993-01-01', progress=False, auto_adjust=False)
-        if isinstance(d.columns, pd.MultiIndex): d.columns = d.columns.droplevel(1)
-        d = d[['Open', 'High', 'Low', 'Close', 'Adj Close']]
-        d.columns = ['open', 'high', 'low', 'close', 'adj_close']
-        d.index = pd.to_datetime(d.index)
-        if d.index.tz is not None: d.index = d.index.tz_localize(None)
+
+        def get(**kw):
+            x = yf.download('SPY', progress=False, auto_adjust=False, **kw)
+            if isinstance(x.columns, pd.MultiIndex): x.columns = x.columns.droplevel(1)
+            x = x[['Open', 'High', 'Low', 'Close', 'Adj Close']]
+            x.columns = ['open', 'high', 'low', 'close', 'adj_close']
+            x.index = pd.to_datetime(x.index)
+            if x.index.tz is not None: x.index = x.index.tz_localize(None)
+            return x
+        # Yahoo 的长区间结果偶尔缺最近的交易日(2026-12-23 出现过),再单独取最近一个月补上
+        full, recent = get(start='1993-01-01'), get(period='1mo')
+        print(f'Yahoo SPY:长区间最后 {last_dates(full)},最近一个月最后 {last_dates(recent)}')
+        d = pd.concat([full, recent])
+        d = d[~d.index.duplicated(keep='last')].sort_index()
         now = pd.Timestamp.now(tz='America/New_York')
         if len(d) and d.index[-1].date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 30:
             d = d.iloc[:-1]                                         # 盘中运行时去掉尚未收盘的当天
     d = d.dropna().sort_index()
     return d[~d.index.duplicated(keep='last')]
+
+
+def published_date(path):
+    """页面上已有数据的最新日期;文件不存在或读不出来时返回 None。"""
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8'))['latest']['date']
+    except Exception:
+        return None
+
+
+def last_dates(x, k=2):
+    return ','.join(t.strftime('%m-%d') for t in pd.to_datetime(x.index[-k:])) if len(x) else '无数据'
 
 
 def features(D):
@@ -171,6 +191,10 @@ def main():
            'd': [x.strftime('%Y-%m-%d') for x in idx[sl]], 'c': [round(float(v), 2) for v in c[sl]],
            'p': [round(float(v), 3) for v in p[sl]],
            'h': ''.join(map(str, hmm[sl])), 'j': ''.join(map(str, jm[sl])), 'r': ''.join(map(str, rule[sl]))}
+    prev = published_date(args.out)
+    if prev and out['latest']['date'] < prev:
+        sys.exit(f"[错误] 这次只取到 {out['latest']['date']} 的 SPY 数据,比页面上已有的 {prev} 还旧,保留原数据不覆盖。"
+                 "多半是 Yahoo 临时少返回了最近的交易日,下一次运行通常会恢复。")
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     L = out['latest']
