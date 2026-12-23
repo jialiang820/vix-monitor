@@ -35,19 +35,50 @@ def load(csv=None):
             if isinstance(x.columns, pd.MultiIndex): x.columns = x.columns.droplevel(1)
             x = x[['Open', 'High', 'Low', 'Close', 'Adj Close']]
             x.columns = ['open', 'high', 'low', 'close', 'adj_close']
-            x.index = pd.to_datetime(x.index)
+            x.index = pd.to_datetime(x.index).normalize()
             if x.index.tz is not None: x.index = x.index.tz_localize(None)
-            return x
-        # Yahoo 的长区间结果偶尔缺最近的交易日(2026-12-23 出现过),再单独取最近一个月补上
+            return x[~x.index.duplicated(keep='last')]
+        # 再单独取最近一个月,两段按日期合并、逐格取有值的那份
         full, recent = get(start='1993-01-01'), get(period='1mo')
-        print(f'Yahoo SPY:长区间最后 {last_dates(full)},最近一个月最后 {last_dates(recent)}')
-        d = pd.concat([full, recent])
-        d = d[~d.index.duplicated(keep='last')].sort_index()
+        d = recent.combine_first(full)
+        print(f'Yahoo SPY:最后几行 {tail_info(d)}')
         now = pd.Timestamp.now(tz='America/New_York')
         if len(d) and d.index[-1].date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 30:
             d = d.iloc[:-1]                                         # 盘中运行时去掉尚未收盘的当天
+        d = fill_tail(d, 'SPY')
     d = d.dropna().sort_index()
     return d[~d.index.duplicated(keep='last')]
+
+
+def tail_info(d, k=2):
+    """最后 k 行的日期和缺了哪些列,写进日志,方便以后排查 Yahoo 的数据问题。"""
+    out = []
+    for t, r in d.tail(k).iterrows():
+        miss = [c for c in d.columns if pd.isna(r[c])]
+        out.append(t.strftime('%m-%d') + (f'(缺 {"、".join(miss)})' if miss else ''))
+    return ','.join(out) or '无数据'
+
+
+def fill_tail(d, name):
+    """Yahoo 最近一天的行常常只给了收盘价,复权价或高低开是空的(2026-12-23 出现过)。
+    收盘价在时:复权价按前一天的复权系数推算,高低开用收盘价代替。之后每次运行都重算全部历史,
+    Yahoo 补齐后自动换成准确值。只处理最后 3 行,中间的历史缺口不动。"""
+    d = d.copy()
+    for t in d.index[-3:]:
+        r = d.loc[t]
+        if pd.isna(r['close']) or not r.isna().any():
+            continue
+        prev = d.loc[:t].iloc[:-1].dropna()
+        if prev.empty:
+            continue
+        miss = [c for c in d.columns if pd.isna(r[c])]
+        if pd.isna(r['adj_close']):
+            d.loc[t, 'adj_close'] = r['close'] * prev['adj_close'].iloc[-1] / prev['close'].iloc[-1]
+        for c in ('open', 'high', 'low'):
+            if pd.isna(r[c]):
+                d.loc[t, c] = r['close']
+        print(f'[提示] {name} {t:%Y-%m-%d} 缺 {"、".join(miss)},已用收盘价补上')
+    return d
 
 
 def published_date(path):
@@ -193,8 +224,8 @@ def main():
            'h': ''.join(map(str, hmm[sl])), 'j': ''.join(map(str, jm[sl])), 'r': ''.join(map(str, rule[sl]))}
     prev = published_date(args.out)
     if prev and out['latest']['date'] < prev:
-        sys.exit(f"[错误] 这次只取到 {out['latest']['date']} 的 SPY 数据,比页面上已有的 {prev} 还旧,保留原数据不覆盖。"
-                 "多半是 Yahoo 临时少返回了最近的交易日,下一次运行通常会恢复。")
+        print(f"[提示] 这次只取到 {out['latest']['date']} 的 SPY 数据,比页面上已有的 {prev} 还旧,保留原数据不覆盖。")
+        return
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     L = out['latest']

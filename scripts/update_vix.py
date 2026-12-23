@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """更新 VIX 期限结构数据:下载 VIX9D、VIX、VIX3M、VIX6M 日收盘价,计算比值、状态和历次倒挂,
-写入 docs/data/vix_term.json。优先使用 Cboe 官网数据,失败或不够新时改用 yfinance。"""
+写入 docs/data/vix_term.json。用 Cboe 官网数据;Cboe 取不到时才用 yfinance。
+Yahoo 在美东午夜后会把前一天的 VIX 标成当天、其余指数缺最后一天(2026-12-23 出现过),不能拿来和 Cboe 比新旧。"""
 import io, json, sys, datetime as dt, urllib.request
 from pathlib import Path
 import numpy as np, pandas as pd
@@ -30,16 +31,16 @@ def from_yf(name):
     return s.dropna().sort_index()
 
 def load(name):
-    got = []
-    for f in (from_cboe, from_yf):                     # 两个数据源都取,各指数用日期最新的一份
+    for f in (from_cboe, from_yf):                     # Cboe 优先,取不到才用 Yahoo
         try:
             s = f(name)
-            if len(s) > 250: got.append((s, f.__name__))
+            if len(s) > 250:
+                print(f'{name}:{f.__name__} 至 {s.index[-1].date()}')
+                return s, f.__name__
+            print(f'[警告] {name} 通过 {f.__name__} 只取到 {len(s)} 行', file=sys.stderr)
         except Exception as e:
             print(f'[警告] {name} 通过 {f.__name__} 获取失败:{e}', file=sys.stderr)
-    if not got: sys.exit(f'[错误] {name} 两个数据源都获取失败')
-    print(f"{name}:" + ",".join(f"{src} 至 {x.index[-1].date()}" for x, src in got))
-    return max(got, key=lambda t: (t[0].index[-1], t[1] == 'from_cboe'))
+    sys.exit(f'[错误] {name} 两个数据源都获取失败')
 
 def main():
     S, SRC = {}, {}
@@ -72,6 +73,13 @@ def main():
               + [r['state']] for i, r in d.iterrows()]
     out = {'updated_at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M'), 'sources': SRC, 'flat_threshold': FLAT,
            'columns': ['date'] + cols + ['state'], 'latest': latest, 'stats_1y': stats, 'episodes': eps[::-1], 'series': series}
+    try:
+        prev = json.loads(OUT.read_text(encoding='utf-8'))['latest']['date']
+    except Exception:
+        prev = None
+    if prev and latest['date'] < prev:
+        print(f"[提示] 这次只取到 {latest['date']},比页面上已有的 {prev} 还旧,保留原数据不覆盖。")
+        return
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     print(f"已更新至 {latest['date']}:VIX/VIX3M {latest['r_main']:.3f}({latest['state']}),数据源 {SRC}")

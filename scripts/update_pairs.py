@@ -26,22 +26,41 @@ def load(csv=None):
         import yfinance as yf
 
         def get(**kw):
-            x = yf.download(DEF + [BASE], auto_adjust=True, progress=False, **kw)['Close']
-            x.index = pd.to_datetime(x.index)
-            if x.index.tz is not None:
-                x.index = x.index.tz_localize(None)
-            return x
-        # Yahoo 的长区间结果偶尔缺最近的交易日(2026-12-23 出现过),再单独取最近一个月补上
-        full, recent = get(start='2020-06-01'), get(period='1mo')
-        print(f'Yahoo QQQ:长区间最后 {last_dates(full[BASE].dropna())},最近一个月最后 {last_dates(recent[BASE].dropna())}')
-        d = pd.concat([full, recent])
-        d = d[~d.index.duplicated(keep='last')].sort_index()
+            x = yf.download(DEF + [BASE], auto_adjust=False, progress=False, **kw)
+            out = []
+            for f in ('Close', 'Adj Close'):
+                y = x[f].copy()
+                y.index = pd.to_datetime(y.index).normalize()
+                if y.index.tz is not None: y.index = y.index.tz_localize(None)
+                out.append(y[~y.index.duplicated(keep='last')])
+            return out
+        # 再单独取最近一个月,两段按日期合并、逐格取有值的那份
+        (cf, af), (cr, ar) = get(start='2020-06-01'), get(period='1mo')
+        close, adj = cr.combine_first(cf), ar.combine_first(af)
+        print(f'Yahoo QQQ:收盘价最后 {last_dates(close[BASE].dropna())},复权价最后 {last_dates(adj[BASE].dropna())}')
+        d = fill_adj(close, adj)
         now = pd.Timestamp.now(tz='America/New_York')
         if len(d) and d.index[-1].date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 30:
             d = d.iloc[:-1]                                      # 盘中运行时去掉尚未收盘的当天
     d = d[[c for c in DEF + [BASE] if c in d.columns]].sort_index()
     d = d[d[BASE].notna()]
     return d[~d.index.duplicated(keep='last')]
+
+
+def fill_adj(close, adj):
+    """Yahoo 最近一天常常有收盘价、没有复权价(2026-12-23 出现过)。
+    最后 3 行里复权价为空、收盘价在的,按前一天的复权系数推算;之后每次运行都重算,Yahoo 补齐后自动换成准确值。"""
+    adj = adj.copy()
+    for k in adj.columns:
+        ok = adj[k].notna() & close[k].notna()
+        if not ok.any():
+            continue
+        t0 = ok[ok].index[-1]
+        for t in adj.index[-3:]:
+            if t > t0 and pd.isna(adj.at[t, k]) and pd.notna(close.at[t, k]):
+                adj.at[t, k] = close.at[t, k] * adj.at[t0, k] / close.at[t0, k]
+                print(f'[提示] {k} {t:%Y-%m-%d} 缺复权价,已按收盘价推算')
+    return adj
 
 
 def published_date(path):
@@ -91,8 +110,8 @@ def main():
     out['latest'] = L
     prev = published_date(a.out)
     if prev and L['date'] < prev:
-        sys.exit(f"[错误] 这次只取到 {L['date']} 的 QQQ 数据,比页面上已有的 {prev} 还旧,保留原数据不覆盖。"
-                 "多半是 Yahoo 临时少返回了最近的交易日,下一次运行通常会恢复。")
+        print(f"[提示] 这次只取到 {L['date']} 的 QQQ 数据,比页面上已有的 {prev} 还旧,保留原数据不覆盖。")
+        return
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     print(f"已更新至 {L['date']}:QQQ 距一年高点 {L['dd']}%,{L['n_def']}/{L['n']} 条比价线在 0 上方 " +

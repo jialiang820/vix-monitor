@@ -44,3 +44,6 @@ jobs:
         run: |
           echo "::error::有步骤失败:市场状态 ${{ steps.regime.outcome }},高收益债利差 ${{ steps.credit.outcome }},防御比价线 ${{ steps.pairs.outcome }}。VIX 和其余数据已照常提交。"
           exit 1
+      - name: 检查数据是否过期
+        if: always()
+        run: python scripts/check_fresh.py
