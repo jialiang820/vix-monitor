@@ -38,13 +38,47 @@ def load(csv=None):
         (cf, af), (cr, ar) = get(start='2020-06-01'), get(period='1mo')
         close, adj = cr.combine_first(cf), ar.combine_first(af)
         print(f'Yahoo QQQ:收盘价最后 {last_dates(close[BASE].dropna())},复权价最后 {last_dates(adj[BASE].dropna())}')
-        d = fill_adj(close, adj)
+        for k, agg in intraday_days(DEF + [BASE]).items():
+            for t, r in agg.iterrows():
+                if k in close.columns and (t not in close.index or pd.isna(close.at[t, k])):
+                    close.loc[t, k] = r['close']
+                    print(f'[提示] {k} {t:%Y-%m-%d} 日线缺收盘价,用小时线补上(收 {r["close"]:.2f},和官方收盘价可能差几美分)')
+        close = close.sort_index()
+        d = fill_adj(close, adj.reindex(close.index))
         now = pd.Timestamp.now(tz='America/New_York')
         if len(d) and d.index[-1].date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 30:
             d = d.iloc[:-1]                                      # 盘中运行时去掉尚未收盘的当天
     d = d[[c for c in DEF + [BASE] if c in d.columns]].sort_index()
     d = d[d[BASE].notna()]
     return d[~d.index.duplicated(keep='last')]
+
+
+def intraday_days(tickers):
+    """用小时线拼出最近几个交易日的开高低收。Yahoo 的日线有时最近一天只有开高低、没有收盘价
+    (2026-12-23 实测 SPY、QQQ 的 12-22 都是这样),小时线却是完整的。
+    收盘价取当天最后一根小时线的收盘,和官方收盘价通常只差几美分;只算已经收盘的交易日。"""
+    import yfinance as yf
+    try:
+        h = yf.download(tickers, period='5d', interval='1h', auto_adjust=False, progress=False)
+    except Exception as e:
+        print(f'[警告] 小时线下载失败:{e}', file=sys.stderr)
+        return {}
+    if h is None or h.empty:
+        return {}
+    idx = h.index if h.index.tz is not None else h.index.tz_localize('UTC')
+    h.index = idx.tz_convert('America/New_York')
+    now = pd.Timestamp.now(tz='America/New_York')
+    done = lambda day: day < now.date() or (day == now.date() and now.hour * 60 + now.minute >= 16 * 60 + 30)
+    out = {}
+    for t in ([tickers] if isinstance(tickers, str) else tickers):
+        x = pd.DataFrame({f: h[f][t] if isinstance(h.columns, pd.MultiIndex) else h[f] for f in ('Open', 'High', 'Low', 'Close')}).dropna()
+        if x.empty:
+            continue
+        g = x.groupby(x.index.date)
+        agg = pd.DataFrame({'open': g['Open'].first(), 'high': g['High'].max(), 'low': g['Low'].min(), 'close': g['Close'].last()})
+        agg.index = pd.to_datetime(agg.index)
+        out[t] = agg[[done(day.date()) for day in agg.index]]
+    return out
 
 
 def fill_adj(close, adj):
